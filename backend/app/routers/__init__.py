@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from app.routers import resource
 from app.routers import cross_module
+from app.routers import reprint
 
-ROUTERS = [resource, cross_module]
+# reprint 含 /api/reprint/... 固定路径，必须先于 resource 的 /api/{module} 动态路由注册
+ROUTERS = [reprint, resource, cross_module]
 
 # Export resource router for backward compatibility
 router = resource.router

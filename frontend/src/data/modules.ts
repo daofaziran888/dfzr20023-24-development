@@ -242,6 +242,18 @@ export const MODULES: ModuleMeta[] = [
     actionTargets: {"提交确认": "待确认", "提交检查记录": "已确认", "撤回记录": "已撤回"},
     metrics: ["合规检查总数", "待确认检查记录", "已确认检查记录"],
   },
+  {
+    key: "reprint_request",
+    name: "打码恢复台",
+    entity: "补打申请",
+    desc: "按产品批次恢复中断打码，凭补打凭据号核实出纸、交接责任并联动收获放行。",
+    fields: ["补打凭据号", "产品批次", "溯源码", "申请箱数", "已出纸箱数", "待核箱数", "中断原因", "申请人", "申请时间", "接班核对人"],
+    statuses: ["待核", "已闭环"],
+    actions: [],
+    hold: null,
+    actionTargets: {},
+    metrics: ["补打申请总数", "待核申请", "已闭环申请"],
+  },
 ]
 
 export const MODULE_BY_KEY: Map<string, ModuleMeta> = new Map(

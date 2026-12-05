@@ -33,6 +33,7 @@ const navItems = [
   { label: "船只调度", path: "/ship_schedule" },
   { label: "环境评估", path: "/env_assess" },
   { label: "溯源链", path: "/trace_link" },
+  { label: "打码恢复台", path: "/reprint_request" },
   { label: "巡塘记录", path: "/patrol" },
   { label: "饲料采购", path: "/feed_purchase" },
   { label: "质量检测", path: "/quality" },

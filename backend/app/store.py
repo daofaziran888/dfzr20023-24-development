@@ -30,6 +30,28 @@ class Store:
     def connect(self):
         return sqlite3.connect(self.path, timeout=10)
 
+    def rebind(self, db_path: str) -> None:
+        """把当前 store 实例重定向到新的数据库文件并重建种子数据。
+
+        各领域模块在导入时绑定了同一个 store 实例，测试切换临时库时
+        不能替换对象，只能原地改路径，保证所有引用仍然有效。
+        """
+        self.path = Path(db_path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.active = ContextVar("workbench_transaction", default=None)
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
+            )
+            db.execute("DELETE FROM modules")
+            db.executemany(
+                "INSERT INTO modules VALUES (?,?)",
+                [
+                    (name, json.dumps(rows, ensure_ascii=False))
+                    for name, rows in SEED_ROWS.items()
+                ],
+            )
+
     @contextmanager
     def edit(self, module):
         with closing(self.connect()) as db, db:

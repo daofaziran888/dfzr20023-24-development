@@ -87,8 +87,140 @@ class HarvestService(BaseModuleService):
         pred = self.predict_specification(values.get("养殖区", "") or str(entry["id"]))
         if pred:
             entry["_prediction"] = pred
+        # 放行核对字段：按补打凭据号逐箱确认，待核箱不得计入可发箱
+        entry["产品批次"] = values.get("产品批次", "")
+        entry["总箱数"] = self._to_int(values.get("总箱数"))
+        entry["已放行箱数"] = 0
+        entry["可发箱数上限"] = 0
+        entry["待核箱数"] = 0
+        entry["放行凭据号"] = values.get("放行凭据号", "")
         entry["status"] = self.STATUS_ORDER[0]
         entry["pending"] = True
         entry["abnormal"] = False
         rows.append(entry)
         return entry, []
+
+    @staticmethod
+    def _to_int(value: Any) -> int:
+        match = re.search(r"\d+", str(value or ""))
+        return int(match.group()) if match else 0
+
+    def _run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+        # 收获批次确认动作必须先过补打凭据的可发箱数校验，再走通用状态流转
+        if action == "提交收获批次":
+            entry = store.find(self.MODULE, entry_id)
+            if entry is None:
+                return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+            if entry.get("产品批次"):
+                # 关联打码批次的收获单不得用通用动作跳过逐箱放行：有待核箱一律拦截
+                from app.services.reprint import ReprintService
+
+                reprint_svc = ReprintService()
+                latest = reprint_svc._find_latest_by_batch(entry["产品批次"])
+                if latest is not None and latest.get("待核箱数", 0) > 0:
+                    return None, (
+                        f"产品批次 {entry['产品批次']} 仍有 {latest['待核箱数']} 个待核箱，"
+                        "请先在打码恢复台核实出纸，并按补打凭据号逐箱确认放行"
+                    )
+            error = self._validate_release(entry)
+            if error:
+                return None, error
+        return super()._run_action(entry_id, action)
+
+    def _validate_release(self, entry: dict[str, Any]) -> str:
+        """按补打凭据号确认可发箱数：只能确认已出纸且有查验凭据的箱子。"""
+        batch = entry.get("产品批次")
+        if not batch:
+            return ""  # 未接入打码批次的普通收获批次沿用原流程
+        from app.services.reprint import ReprintService
+
+        reprint_svc = ReprintService()
+        open_entry = reprint_svc._find_latest_by_batch(batch)
+        if open_entry is None:
+            return f"产品批次 {batch} 没有补打凭据，无法按凭据确认放行"
+        boxes = open_entry.get("箱子明细", [])
+        releasable = [b for b in boxes if b.get("出纸状态") == "已出纸"]
+        pending = [b for b in boxes if b.get("出纸状态") == "待核"]
+        total = sum(
+            1 for b in boxes if b.get("出纸状态") in ("已出纸", "待核", "未出纸")
+        )
+        already = int(entry.get("已放行箱数", 0))
+        # 本轮申请放行的箱数由请求携带；通用动作入口未携带时按 0 增量校验
+        requested = int(entry.get("_本次确认箱数", 0))
+        if pending and already + requested > len(releasable):
+            return (
+                f"存在 {len(pending)} 个待核箱（{pending[0]['箱序号']} 出纸未知），"
+                f"本批次最多确认 {len(releasable)} 箱，"
+                "待核箱核实出纸前不得视作已打码放行"
+            )
+        if already + requested > total:
+            return (
+                f"产品批次 {batch} 共 {total} 箱，确认箱数不能超过实际箱数，"
+                "不能把未出纸/待核箱确认成可发箱"
+            )
+        missing_cert = [b["箱序号"] for b in releasable if not b.get("查验凭据号")]
+        if missing_cert:
+            return f"箱 {missing_cert[0]} 缺少查验凭据号，不能放行"
+        return ""
+
+    def confirm_release(
+        self, entry_id: int, box_count: int | None = None
+    ) -> tuple[dict[str, Any] | None, str]:
+        """收获员在原有「提交收获批次」动作上确认可发箱数，逐箱累加不超箱数。"""
+        with store.edit(self.MODULE):
+            entry = store.find(self.MODULE, entry_id)
+            if entry is None:
+                return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+            batch = entry.get("产品批次")
+            if not batch:
+                return None, "该收获批次未关联产品批次，沿用普通确认流程"
+            from app.services.reprint import ReprintService
+
+            reprint_svc = ReprintService()
+            open_entry = reprint_svc._find_latest_by_batch(batch)
+            if open_entry is None:
+                return None, f"产品批次 {batch} 没有补打凭据，无法按凭据确认放行"
+            boxes = open_entry.get("箱子明细", [])
+            releasable = [b for b in boxes if b.get("出纸状态") == "已出纸"]
+            pending = [b for b in boxes if b.get("出纸状态") == "待核"]
+            total = sum(
+                1 for b in boxes if b.get("出纸状态") in ("已出纸", "待核", "未出纸")
+            )
+            already = int(entry.get("已放行箱数", 0))
+            # 缺省只确认尚未放行的可发箱差额，实现逐箱累加；显式箱数按本轮增量处理
+            requested = (
+                len(releasable) - already if box_count is None else int(box_count)
+            )
+            if requested <= 0:
+                return None, (
+                    f"产品批次 {batch} 的 {len(releasable)} 个可发箱均已放行，"
+                    "不能重复确认造成超箱数"
+                )
+            entry["_本次确认箱数"] = requested
+            error = self._validate_release(entry)
+            if error:
+                entry.pop("_本次确认箱数", None)
+                return None, error
+            entry.pop("_本次确认箱数", None)
+            entry["已放行箱数"] = already + requested
+            entry["可发箱数上限"] = len(releasable)
+            entry["待核箱数"] = len(pending)
+            entry["总箱数"] = total
+            entry["放行凭据号"] = open_entry["补打凭据号"]
+            entry["abnormal"] = bool(pending)
+            if pending:
+                # 还有待核箱：本批次只能部分确认，保持待确认等待下一轮核实
+                entry["status"] = "待确认"
+                entry["pending"] = True
+                message = (
+                    f"已按凭据 {open_entry['补打凭据号']} 确认 {entry['已放行箱数']} 箱可发，"
+                    f"剩余 {len(pending)} 箱待核，不得计入放行"
+                )
+            else:
+                entry["status"] = "已确认"
+                entry["pending"] = False
+                message = (
+                    f"已按凭据 {open_entry['补打凭据号']} 确认全部 "
+                    f"{entry['已放行箱数']} 箱可发，收获批次放行完成"
+                )
+            return entry, message

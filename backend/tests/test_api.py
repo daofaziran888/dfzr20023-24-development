@@ -3,11 +3,9 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -18,13 +16,17 @@ class MarineRanchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tempdir = tempfile.TemporaryDirectory()
-        db_path = str(Path(cls.tempdir.name) / "workbench.sqlite3")
-        with patch.dict(os.environ, {"WORKBENCH_DB": db_path}):
-            from app.main import app
-            cls.client = TestClient(app)
+        cls.db_path = str(Path(cls.tempdir.name) / "workbench.sqlite3")
+        from app.store import store
+        cls._original_path = store.path
+        store.rebind(cls.db_path)
+        from app.main import app
+        cls.client = TestClient(app)
 
     @classmethod
     def tearDownClass(cls):
+        from app.store import store
+        store.rebind(str(cls._original_path))
         cls.tempdir.cleanup()
 
     # ==================== 基础路由与健康检查 ====================
